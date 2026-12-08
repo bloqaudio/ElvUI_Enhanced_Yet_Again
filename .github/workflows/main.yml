@@ -86,9 +86,11 @@ jobs:
           resolve mists classic
           resolve titan classic_titan
 
-      - name: Verify edition versions exist on CurseForge
+      - name: Resolve CurseForge game versions
+        id: cf_versions
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          RETAIL_VERSION: ${{ steps.retail_meta.outputs.retail_version }}
           FOREVER_VERSION: ${{ steps.editions.outputs.forever }}
           CLASSIC_VERSION: ${{ steps.editions.outputs.classic }}
           BCC_VERSION: ${{ steps.editions.outputs.bcc }}
@@ -96,20 +98,25 @@ jobs:
           TITAN_VERSION: ${{ steps.editions.outputs.titan }}
         run: |
           set -euo pipefail
-          # The upload action silently drops unknown version names.
           VERSIONS=$(curl -fsS -H "X-Api-Token: ${CURSEFORGE_TOKEN}" https://wow.curseforge.com/api/game/versions)
-          check() {
-            if ! jq -e --argjson t "$2" --arg v "$3" \
-              'any(.[]; .gameVersionTypeID == $t and .name == $v)' <<< "${VERSIONS}" >/dev/null; then
+          IDS=()
+          resolve() {
+            local id
+            id=$(jq -r --argjson t "$2" --arg v "$3" \
+              'first(.[] | select(.gameVersionTypeID == $t and .name == $v) | .id) // empty' <<< "${VERSIONS}")
+            if [ -z "${id}" ]; then
               echo "CurseForge has no $1 game version '$3' yet" >&2
               exit 1
             fi
+            IDS+=("${id}")
           }
-          check Forever 88568 "${FOREVER_VERSION}"
-          check "Classic Era" 67408 "${CLASSIC_VERSION}"
-          check "Burning Crusade Classic Anniversary" 73246 "${BCC_VERSION}"
-          check "Mists of Pandaria Classic" 79434 "${MISTS_VERSION}"
-          check "Titan Reforged" 81212 "${TITAN_VERSION}"
+          resolve Retail 517 "${RETAIL_VERSION}"
+          resolve Forever 88568 "${FOREVER_VERSION}"
+          resolve "Classic Era" 67408 "${CLASSIC_VERSION}"
+          resolve "Burning Crusade Classic Anniversary" 73246 "${BCC_VERSION}"
+          resolve "Mists of Pandaria Classic" 79434 "${MISTS_VERSION}"
+          resolve "Titan Reforged" 81212 "${TITAN_VERSION}"
+          echo "ids=$(printf '%s\n' "${IDS[@]}" | jq -sc 'map(tonumber)')" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve Wago patches
         id: wago_patch
@@ -131,17 +138,24 @@ jobs:
           generate_release_notes: true
 
       - name: Upload to CurseForge
-        uses: itsmeow/curseforge-upload@v3
-        with:
-          token: ${{ secrets.CURSEFORGE_TOKEN }}
-          project_id: 1490221
-          game_endpoint: wow
-          file_path: ${{ steps.package.outputs.artifact }}
-          display_name: ElvUI Enhanced (Yet) Again ${{ env.RELEASE_TAG }}
-          game_versions: "${{ steps.retail_meta.outputs.retail_version }},88568:${{ steps.editions.outputs.forever }},67408:${{ steps.editions.outputs.classic }},73246:${{ steps.editions.outputs.bcc }},79434:${{ steps.editions.outputs.mists }},81212:${{ steps.editions.outputs.titan }}"
-          release_type: release
-          changelog: "See release notes at https://github.com/bloqaudio/ElvUI_Enhanced_Yet_Again/releases/tag/${{ env.RELEASE_TAG }}"
-          changelog_type: text
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          CURSEFORGE_PROJECT_ID: 1490221
+          GAME_VERSION_IDS: ${{ steps.cf_versions.outputs.ids }}
+        run: |
+          set -euo pipefail
+
+          METADATA=$(jq -nc \
+            --arg name "ElvUI Enhanced (Yet) Again ${RELEASE_TAG}" \
+            --arg changelog "See release notes at https://github.com/bloqaudio/ElvUI_Enhanced_Yet_Again/releases/tag/${RELEASE_TAG}" \
+            --argjson versions "${GAME_VERSION_IDS}" \
+            '{displayName:$name,gameVersions:$versions,releaseType:"release",changelog:$changelog,changelogType:"text"}')
+
+          curl -sS --fail-with-body -X POST \
+            -H "X-Api-Token: ${CURSEFORGE_TOKEN}" \
+            -F "metadata=${METADATA}" \
+            -F "file=@${{ steps.package.outputs.artifact }}" \
+            "https://wow.curseforge.com/api/projects/${CURSEFORGE_PROJECT_ID}/upload-file"
 
       - name: Upload to Wago
         env:
