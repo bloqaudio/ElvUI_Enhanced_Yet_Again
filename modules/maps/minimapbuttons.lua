@@ -227,18 +227,35 @@ local function ApplyCustomTextureLayout(region, frame, name)
 	end
 end
 
-local function NormalizeButtonTexture(region, frame, replacementTexture)
+local function PinTexture(region)
+	local frame = region.eelPinnedTo
+	if not frame or region.eelPinning then
+		return
+	end
+
+	region.eelPinning = true
 	region:ClearAllPoints()
 	region:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
 	region:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
+	region.eelPinning = nil
+end
+
+-- Owners may re-anchor their icon later (LibDBIcon users do), so the pin is
+-- restored after any anchor change instead of blocking it.
+local function NormalizeButtonTexture(region, frame, replacementTexture)
+	if not region.eelPinnedTo then
+		hooksecurefunc(region, "ClearAllPoints", PinTexture)
+		hooksecurefunc(region, "SetPoint", PinTexture)
+		hooksecurefunc(region, "SetAllPoints", PinTexture)
+	end
+	region.eelPinnedTo = frame
+	PinTexture(region)
 	region:SetTexCoord(0.1, 0.9, 0.1, 0.9)
 	region:SetDrawLayer("ARTWORK")
 
 	if replacementTexture then
 		region:SetTexture(replacementTexture)
 	end
-
-	region.SetPoint = function() return end
 end
 
 local function GetReplacementTexture(name)
